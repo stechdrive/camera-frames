@@ -1,3 +1,4 @@
+import { SPARK_VERSION } from "../../engine/spark-integration/spark-version.js";
 import {
 	PROJECT_FILE_PACKED_SPLAT_FULL_DATA_POLICY_DERIVE_FROM_RAD,
 	createProjectFilePackedSplatSource,
@@ -377,7 +378,7 @@ export function createProjectPackageSaveAssetsController({
 			sparkVersion:
 				typeof metadata.sparkVersion === "string"
 					? metadata.sparkVersion
-					: "2.1.0",
+					: SPARK_VERSION,
 			build: {
 				...(metadata.build && typeof metadata.build === "object"
 					? metadata.build

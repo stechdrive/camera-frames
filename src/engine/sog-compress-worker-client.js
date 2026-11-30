@@ -42,7 +42,7 @@ class SogCompressWorkerClient {
 			globalThis.clearInterval(pending.watchdogId);
 
 			if (message.type === "done") {
-				pending.resolve(new Uint8Array(message.data));
+				pending.resolve(message.data);
 				return;
 			}
 
@@ -79,7 +79,9 @@ class SogCompressWorkerClient {
 	}
 
 	async compress({
-		serializedColumns,
+		inputBytes,
+		inputFileName,
+		sogMaxShBands,
 		outputFileName,
 		sogIterations,
 		onProgress,
@@ -104,7 +106,6 @@ class SogCompressWorkerClient {
 				console.warn(
 					`[CAMERA_FRAMES] SOG worker stalled after ${Math.round(stallTimeoutMs / 1000)}s at "${pending.lastText}"`,
 				);
-				this.pending.delete(token);
 				this.destroy(
 					new Error(
 						`SOG worker stalled for ${Math.round(stallTimeoutMs / 1000)}s at "${pending.lastText}".`,
@@ -113,31 +114,17 @@ class SogCompressWorkerClient {
 			}, 1000);
 		});
 
-		const transferList = [];
-		const messageSerializedColumns = {
-			numRows: Number(serializedColumns?.numRows ?? 0),
-			maxShBands: Number(serializedColumns?.maxShBands ?? 2),
-			columnNames: Array.isArray(serializedColumns?.columnNames)
-				? [...serializedColumns.columnNames]
-				: [],
-			columnData: Array.isArray(serializedColumns?.columnData)
-				? serializedColumns.columnData.map((entry) => {
-						const typed =
-							entry instanceof Float32Array ? entry : new Float32Array(entry);
-						transferList.push(typed.buffer);
-						return typed;
-					})
-				: [],
-		};
 		this.worker.postMessage(
 			{
 				type: "compress",
 				token,
 				outputFileName,
 				sogIterations,
-				serializedColumns: messageSerializedColumns,
+				inputBytes,
+				inputFileName,
+				sogMaxShBands,
 			},
-			transferList,
+			[inputBytes.buffer],
 		);
 
 		return await resultPromise;

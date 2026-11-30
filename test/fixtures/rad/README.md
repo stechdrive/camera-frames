@@ -18,17 +18,17 @@ fixture files.
 
 ## Spark Version
 
-- current repo dependency baseline: `@sparkjsdev/spark@2.1.0`
+- current repo dependency baseline: `@sparkjsdev/spark@2.4.0`
 - source tag used for this fixture generation: `v2.0.0`
 - source commit observed at generation time: `ea56ee73f1ec015deac852998870e1dc80f21a7f`
 
 The fixture exists to verify:
 
-- `blob:` URL Range requests are partial reads in the browser.
-- A stored-entry-equivalent Blob can be registered behind the app Service
-  Worker and served with partial `Range` responses.
+- Spark requests byte ranges from a stored ZIP entry Blob through its custom
+  fetcher and reads external chunks by name.
 - Spark can read the RAD header when `fileType: SplatFileType.RAD` is explicit.
 - `PagedSplats` can back a `SplatMesh` without materializing the whole file as
   `fileBytes`.
 - Rendering can start and RAD chunk fetches can be observed from a stored ZIP
-  entry equivalent Blob.
+  entry equivalent Blob. The legacy service worker client in this directory
+  exercises the public URL still used by older running versions.

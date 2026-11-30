@@ -8,16 +8,16 @@ import { captureSparkReadinessState } from "../src/engine/spark-integration/spar
 import {
 	FpsMovement,
 	PackedSplats,
-	PlyReader,
+	PagedSplats,
+	SplatFileType,
+	defines,
 	PointerControls,
 	RgbaArray,
 	SparkRenderer,
 	SplatMesh,
-	SpzReader,
 	dyno,
 	flipPixels,
 	fromHalf,
-	unpackSplats,
 } from "../src/engine/spark-integration/spark-symbols.js";
 
 const SparkSymbols = {
@@ -27,10 +27,10 @@ const SparkSymbols = {
 	SplatMesh,
 	flipPixels,
 	PackedSplats,
-	unpackSplats,
+	PagedSplats,
+	SplatFileType,
+	defines,
 	fromHalf,
-	PlyReader,
-	SpzReader,
 	RgbaArray,
 	dyno,
 };
@@ -46,10 +46,10 @@ const SparkSymbols = {
 		"SplatMesh",
 		"flipPixels",
 		"PackedSplats",
-		"unpackSplats",
+		"PagedSplats",
+		"SplatFileType",
+		"defines",
 		"fromHalf",
-		"PlyReader",
-		"SpzReader",
 		"RgbaArray",
 		"dyno",
 	];
@@ -241,7 +241,6 @@ assert.deepEqual(captureSparkReadinessState(null), {
 		superXY: 2,
 		superPixels: new Uint8Array([1, 2]),
 		targetPixels: new Uint8Array([3, 4]),
-		encodeLinear: false,
 	};
 
 	assert.deepEqual(captureSparkExportBufferState(sourceSpark), {
@@ -250,7 +249,6 @@ assert.deepEqual(captureSparkReadinessState(null), {
 		superXY: 2,
 		superPixels: sourceSpark.superPixels,
 		targetPixels: sourceSpark.targetPixels,
-		encodeLinear: false,
 	});
 
 	assignSparkExportBufferState(sourceSpark, {
@@ -259,7 +257,6 @@ assert.deepEqual(captureSparkReadinessState(null), {
 		superXY: 4,
 		superPixels: null,
 		targetPixels: new Uint8Array([9]),
-		encodeLinear: true,
 	});
 
 	assert.equal(sourceSpark.target, "target-b");
@@ -277,7 +274,6 @@ assert.deepEqual(captureSparkReadinessState(null), {
 		superXY: 1,
 		superPixels: null,
 		targetPixels: null,
-		encodeLinear: false,
 	});
 }
 
@@ -388,6 +384,10 @@ assert.deepEqual(captureSparkReadinessState(null), {
 		splatEncoding: { mode: "after" },
 	});
 	assert.equal(restoredInPlace, true);
+	assert.deepEqual(packedSplats.splatEncoding, {
+		...defines.DEFAULT_SPLAT_ENCODING,
+		mode: "after",
+	});
 	assert.deepEqual(Array.from(packedSplats.packedArray), [9, 10, 11, 12]);
 	assert.deepEqual(Array.from(packedSplats.extra.lodTree), [13, 14, 15]);
 
@@ -399,6 +399,10 @@ assert.deepEqual(captureSparkReadinessState(null), {
 	assert.equal(source.disposeCalls, 1);
 	assert.equal(target.disposeCalls, 1);
 	assert.equal(packedSplats.source, null);
+	assert.deepEqual(packedSplats.splatEncoding, {
+		...defines.DEFAULT_SPLAT_ENCODING,
+		mode: "reset",
+	});
 	assert.equal(packedSplats.target, null);
 	assert.deepEqual(Array.from(packedSplats.packedArray), [21, 22, 23, 24]);
 

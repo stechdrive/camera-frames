@@ -373,6 +373,13 @@ export default defineConfig(({ command, mode }) => {
 			host: true,
 			port: 3000,
 			strictPort: true,
+			watch: {
+				ignored: [
+					"**/src-tauri/target/**",
+					"**/rad-encoder-wasm-rs/target/**",
+					"**/*.crdownload",
+				],
+			},
 		},
 		worker: {
 			format: "es",

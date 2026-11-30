@@ -1,6 +1,6 @@
 # CAMERA_FRAMES 実装要件 / 保守基点
 
-最終更新: 2026-07-27
+最終更新: 2026-11-30
 
 ## 0. この文書の役割
 
@@ -22,7 +22,7 @@ CAMERA_FRAMES の共有 contract を Git 管理するための基点です。
 ## 1. 現在の基準
 
 - app version は `package.json` の `version` を正とする
-- Spark dependency baseline は npm 公開版 `@sparkjsdev/spark@2.1.0`
+- Spark dependency baseline は npm 公開版 `@sparkjsdev/spark@2.4.0`
 - portable project format は `camera-frames-project` version `3`
 - この repo は「新機能を大量に増やす段階」より、「既存 contract を壊さず hardening する段階」に入っている
 - 優先順位は次を基本にする
@@ -138,6 +138,7 @@ CAMERA_FRAMES の共有 contract を Git 管理するための基点です。
   - 3DGS source、ZIP 書込み、project document 自体の失敗はデータ破損を隠さず従来どおり保存失敗とする
 - package save dialog の top-level 保存モードは `Fast` / `Quality`。初期値は `Quality` で、既定では RAD-only package save とする
   - `Fast` は通常の package save。未編集 PLY / SPZ があり WebGPU + worker が使える場合だけ、advanced option として SOG compression を選べる
+  - SOG 圧縮では worker が元ファイルの解析からエンコードまで行う。SPZ v2〜v4 は Spark で表示した座標・回転・選択した次数の球面調和係数を引き継ぐ。バイナリ PLY は旧ファイルの big-endian と点群の RGB / alpha 属性にも対応する
   - `Quality` は package snapshot capture 前に必要な splat asset へ Spark `PackedSplats.createLodSplats({ quality: true })` を実行し、WASM RAD encoder で `radBundle` を作る。既定では `packedArray` / `extraArrays` / `lodSplats` を重複保存せず、RAD-only の `raw-packed-splat` として `.ssproj` に含める
   - per-splat edit されておらず既存 `radBundle` が Quality build metadata (`build.mode === "quality"`) を持つ splat は、Quality RAD-only 保存時に FullData materialize / RAD rebuild を行わず、既存 RAD bundle をそのまま package へ再格納できる
   - quick / 不明 metadata の既存 RAD bundle は RAD-only source of truth として再利用しない。RAD encoder が使える時は Quality RAD を再生成し、使えない時は FullData + `lodSplats` 保持へ fallback する
@@ -152,16 +153,17 @@ CAMERA_FRAMES の共有 contract を Git 管理するための基点です。
 - splat 内容を変える per-splat edit 内の delete / separate / duplicate / transform は existing baked LoD を invalidate する。scene object transform は splat 内容を変えないため baked LoD / RAD cache を維持する。現在 session の表示最適化は splat edit toolbar の `LoD 最適化`、次回 load 用の永続化は package `Quality` save で行う
 - `raw-packed-splat` resource は optional derived cache として `radBundle` を持てる
   - `kind: "spark-rad-bundle"` / `version: 1` / `root` / `chunks[]` / `sourceFingerprint` / `bounds` / `sparkVersion` / `build` を持つ
-  - RAD root / chunk entries は `.ssproj` ZIP 内で stored/uncompressed として保存し、stored entry Blob を Service Worker から `Range` 対応 URL として配信する
-  - `.ssproj` open は valid な `radBundle` があれば Spark `PagedSplats` + `SplatMesh({ paged })` を優先する。FullData 付き source では stored entry 条件 / source fingerprint / Service Worker / Range / RAD decode の失敗時に root FullData path へ fallback し、RAD-only source では RAD bundle の full decode へ fallback する
-  - RAD-only resource は `fullDataPolicy: "derive-from-rad"` を持てる。この場合、Service Worker / Range streaming が使えない時も RAD bundle を full decode して editable `PackedSplats` へ fallback できる
+  - RAD root / chunk entries は `.ssproj` ZIP 内で stored/uncompressed として保存する。Spark `PagedSplats` の `fetchSource` は root の要求範囲と必要な外部 chunk を ZIP 内の Blob から直接読む。各読み取りで Spark に渡したバッファは編集や再保存用の原本と独立している
+  - 有効な `radBundle` は `SplatMesh({ paged })` で表示する。stored entry 条件、source fingerprint、RAD ヘッダーや参照先の検証に失敗した FullData 付き source では root FullData を使う
+  - RAD-only resource は `fullDataPolicy: "derive-from-rad"` を持てる。部分読み込みの初期化に失敗したときは RAD 全体から editable `PackedSplats` を復元する
+  - Spark の圧縮 RAD を復元する場合は、外部 chunk を順に公式デコーダーへ渡し、LoD の葉だけを編集用に取り出す。カメラだけを変更した Quality 再保存では元の RAD を再利用する
   - per-splat edit / FullData gate に入ると FullData/PackedSplats へ swap し、runtime 上の RAD cache は stale として外す。RAD-only から展開した editable data には `lodTree` / `radMeta` を持ち込まない
   - Quality save は package snapshot capture 前に browser module worker + WASM RAD encoder を lazy load し、生成できた asset だけ `radBundle` を同梱する
   - RAD 生成は asset 単位の best-effort とし、worker load / encode / unsupported input で失敗しても既存 Quality `.ssproj` 保存は継続する。失敗した asset は FullData + `lodSplats` 保存へ戻し、`radBundle` は付けない
 - `.ssproj` ZIP entry の圧縮方針は package open / RAD Range / 大容量 save の contract として扱う
   - JSON と raw PLY は deflate level 6 を基本にする
   - GLB / FBX、image (`jpg` / `jpeg` / `png` / `webp`)、SOG、SPZ、ZIP、RAD、packed splat companion binary、raw-packed `packedArray` / `extraArrays` / `lodSplats` binary は stored/uncompressed とする
-  - stored entry は ZIP Blob から `Blob.slice()` できる fast path として扱い、RAD root / chunk の Range 配信にも使う
+  - stored entry は ZIP Blob から `Blob.slice()` できる fast path として扱い、RAD root / chunk の部分読み込みにも使う
 
 ## 6. Scene / Camera / Reference Image の契約
 

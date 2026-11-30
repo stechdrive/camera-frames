@@ -238,7 +238,6 @@ export function createRuntimeAnimateLoop({
 					if (renderedViewCount > 0) {
 						paneSpark =
 							workspaceSparkRendererManager?.ensure?.(pane.id) ?? spark;
-						workspaceSparkRendererManager?.syncPrimaryLodInstances?.(pane.id);
 						if (paneSpark && store.viewportLod?.effectiveScale) {
 							paneSpark.lodSplatScale = store.viewportLod.effectiveScale.value;
 						}

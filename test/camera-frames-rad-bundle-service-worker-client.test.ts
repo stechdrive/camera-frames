@@ -132,7 +132,7 @@ function installBrowserGlobals(serviceWorker) {
 	const { fetchCalls, restore } = installBrowserGlobals(serviceWorker);
 	try {
 		const { registerProjectRadBundle } = await import(
-			"../src/engine/rad-bundle-service-worker-client.js"
+			"./fixtures/rad/legacy-service-worker-client.js"
 		);
 		const runtime = await registerProjectRadBundle({
 			kind: "spark-rad-bundle",
@@ -178,7 +178,7 @@ function installBrowserGlobals(serviceWorker) {
 	});
 	try {
 		const { registerProjectRadBundle } = await import(
-			"../src/engine/rad-bundle-service-worker-client.js"
+			"./fixtures/rad/legacy-service-worker-client.js"
 		);
 		await assert.rejects(
 			() =>
@@ -207,7 +207,7 @@ function installBrowserGlobals(serviceWorker) {
 	const { fetchCalls, restore } = installBrowserGlobals(serviceWorker);
 	try {
 		const { registerProjectRadBundle } = await import(
-			"../src/engine/rad-bundle-service-worker-client.js"
+			"./fixtures/rad/legacy-service-worker-client.js"
 		);
 		const runtime = await registerProjectRadBundle({
 			kind: "spark-rad-bundle",

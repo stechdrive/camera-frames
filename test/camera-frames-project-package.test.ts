@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { buildZipArchiveBytes } from "../src/project-archive.js";
+import { buildZipArchiveBytes, ZipReader } from "../src/project-archive.js";
 import {
+	buildLegacyPackedSogArchive,
 	extractProjectPackageAssets,
 	isImportableProjectPackageAssetPath,
 	isProjectPackageFileSource,
@@ -15,6 +16,33 @@ const textEncoder = new TextEncoder();
 
 function jsonBytes(value) {
 	return textEncoder.encode(JSON.stringify(value));
+}
+
+{
+	const manifest = jsonBytes({ means: { files: ["parts\\means.webp"] } });
+	const bytes = new Uint8Array([7, 11]);
+	const sog = await buildLegacyPackedSogArchive(manifest, {
+		"MEANS.WEBP": bytes,
+		"old/alias": bytes,
+	});
+	const reader = await ZipReader.from(sog);
+	try {
+		assert.deepEqual(reader.listFilenames().sort(), [
+			"meta.json",
+			"parts/means.webp",
+		]);
+		assert.equal(
+			JSON.parse(await reader.text("meta.json")).means.files[0],
+			"parts/means.webp",
+		);
+		assert.deepEqual(await reader.bytes("parts/means.webp"), bytes);
+	} finally {
+		await reader.close();
+	}
+	await assert.rejects(
+		buildLegacyPackedSogArchive(manifest, {}),
+		/Missing SOG companion/,
+	);
 }
 
 assert.equal(isProjectPackageSource("example.ssproj"), true);

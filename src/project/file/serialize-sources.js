@@ -1,5 +1,4 @@
 import { compressEmbeddedSplatSourceAsSogInWorker } from "../../engine/sog-compress-worker-client.js";
-import { readSerializedSogColumnsFromInput } from "../../engine/sog-data-table.js";
 import { REFERENCE_IMAGE_ASSET_KIND } from "../../reference-image-model.js";
 import {
 	PROJECT_FILE_PACKED_SPLAT_FULL_DATA_POLICY_DERIVE_FROM_RAD,
@@ -15,7 +14,6 @@ import {
 import {
 	getPackageSaveOptionValue,
 	notifyPackageProgress,
-	reportExplicitSplatStage,
 	reportSplatTransformProgress,
 } from "./progress.js";
 import {
@@ -100,50 +98,6 @@ async function serializeEmbeddedSplatProjectSourceAsSog(
 		});
 	}
 	const inputBytes = new Uint8Array(await file.arrayBuffer());
-	const readSerializedColumns = async () =>
-		await readSerializedSogColumnsFromInput(
-			{
-				inputBytes,
-				inputFileName: originalFileName,
-				sogMaxShBands: getPackageSaveOptionValue(
-					sogMaxShBands,
-					DEFAULT_SOG_MAX_SH_BANDS,
-				),
-			},
-			{
-				onStage: (stage) => {
-					switch (stage) {
-						case "parse-header":
-							reportExplicitSplatStage(
-								onProgress,
-								progress,
-								"Inspecting splat source…",
-								0,
-							);
-							break;
-						case "parse-ply":
-							reportExplicitSplatStage(
-								onProgress,
-								progress,
-								"Extracting PLY columns…",
-								0,
-							);
-							break;
-						case "parse-spz":
-							reportExplicitSplatStage(
-								onProgress,
-								progress,
-								"Extracting SPZ columns…",
-								0,
-							);
-							break;
-						default:
-							break;
-					}
-				},
-			},
-		);
-	const serializedColumns = await readSerializedColumns();
 	if (progress) {
 		await notifyPackageProgress(onProgress, {
 			...progress,
@@ -153,7 +107,12 @@ async function serializeEmbeddedSplatProjectSourceAsSog(
 	let outputBytes = null;
 	try {
 		outputBytes = await compressEmbeddedSplatSourceAsSogInWorker({
-			serializedColumns,
+			inputBytes,
+			inputFileName: originalFileName,
+			sogMaxShBands: getPackageSaveOptionValue(
+				sogMaxShBands,
+				DEFAULT_SOG_MAX_SH_BANDS,
+			),
 			outputFileName,
 			sogIterations: getPackageSaveOptionValue(
 				sogIterations,

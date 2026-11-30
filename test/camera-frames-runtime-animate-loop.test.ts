@@ -234,14 +234,9 @@ function createSplitPaneHarness({
 		},
 	};
 	const ensuredPaneIds: string[] = [];
-	const syncedLodPaneIds: string[] = [];
 	const workspaceSparkRendererManager = {
 		ensure(paneId: string) {
 			ensuredPaneIds.push(paneId);
-			return secondarySpark;
-		},
-		syncPrimaryLodInstances(paneId: string) {
-			syncedLodPaneIds.push(paneId);
 			return secondarySpark;
 		},
 	};
@@ -354,7 +349,6 @@ function createSplitPaneHarness({
 		scene,
 		secondarySpark,
 		secondarySparkCameras,
-		syncedLodPaneIds,
 	};
 }
 
@@ -442,7 +436,6 @@ function createSplitPaneHarness({
 		scene,
 		secondarySpark,
 		secondarySparkCameras,
-		syncedLodPaneIds,
 	} = createSplitPaneHarness({ hasBackReferenceImage: true });
 	try {
 		animate(16);
@@ -451,7 +444,6 @@ function createSplitPaneHarness({
 		assert.deepEqual(secondarySparkCameras, [viewportCamera]);
 		assert.deepEqual(renderRoles, ["camera", "viewport"]);
 		assert.deepEqual(ensuredPaneIds, ["pane-viewport"]);
-		assert.deepEqual(syncedLodPaneIds, ["pane-viewport"]);
 		assert.equal(secondarySpark.lodSplatScale, 0.75);
 		assert.equal(calls.includes("renderer-render"), false);
 		assert.deepEqual(clearStates[0], {
@@ -521,7 +513,6 @@ function createSplitPaneHarness({
 			assert.deepEqual(harness.primarySparkCameras, [expectedCamera]);
 			assert.deepEqual(harness.secondarySparkCameras, []);
 			assert.deepEqual(harness.ensuredPaneIds, []);
-			assert.deepEqual(harness.syncedLodPaneIds, []);
 			assert.deepEqual(harness.renderRoles, [role]);
 			assert.equal(harness.calls.includes("renderer-render"), false);
 			assert.deepEqual(harness.clearStates, [

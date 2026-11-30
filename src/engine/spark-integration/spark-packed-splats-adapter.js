@@ -1,3 +1,5 @@
+import { defines } from "./spark-symbols.js";
+
 function assertSparkPackedSplats(packedSplats) {
 	if (!packedSplats || typeof packedSplats !== "object") {
 		throw new Error(
@@ -41,7 +43,10 @@ export function resetSparkPackedSplatsRuntimeResources(
 	target.packedArray =
 		packedArray instanceof Uint32Array ? packedArray : target.packedArray;
 	target.extra = extra;
-	target.splatEncoding = splatEncoding;
+	target.splatEncoding = {
+		...defines.DEFAULT_SPLAT_ENCODING,
+		...splatEncoding,
+	};
 	target.needsUpdate = true;
 	return target;
 }
@@ -84,7 +89,10 @@ export function restoreSparkPackedSplatsInPlace(
 		currentExtra.radMeta = undefined;
 	}
 	target.extra = currentExtra;
-	target.splatEncoding = splatEncoding;
+	target.splatEncoding = {
+		...defines.DEFAULT_SPLAT_ENCODING,
+		...splatEncoding,
+	};
 	target.numSplats =
 		Number.isFinite(numSplats) && numSplats >= 0
 			? Math.floor(numSplats)

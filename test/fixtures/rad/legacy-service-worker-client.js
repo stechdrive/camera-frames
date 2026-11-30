@@ -1,3 +1,4 @@
+// Exercise the URL protocol used by already-open, older web clients.
 const RAD_BUNDLE_ROUTE_PREFIX = "__cf_rad_bundle__";
 const RAD_ROOT_MAGIC_BYTES = [0x52, 0x41, 0x44, 0x30];
 const BASE_URL =

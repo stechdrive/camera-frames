@@ -1,12 +1,10 @@
 import * as THREE from "three";
-import { registerProjectRadBundle } from "../../engine/rad-bundle-service-worker-client.js";
 import { refreshSparkPackedSplatMesh } from "../../engine/spark-integration/spark-packed-splats-adapter.js";
 import { enableSparkSplatMeshWorldToView } from "../../engine/spark-integration/spark-splat-mesh-adapter.js";
 import {
 	PackedSplats,
 	PagedSplats,
 	SplatFileType,
-	unpackSplats,
 } from "../../engine/spark-integration/spark-symbols.js";
 import { applyLegacyAssetState } from "../../importers/legacy-ssproj.js";
 import {
@@ -23,7 +21,9 @@ import {
 	isProjectFileLazyResourceSource,
 	materializeProjectFileLazyResourceSource,
 } from "../../project/file/lazy-source.js";
+import { createRadBundleFetchSource } from "../../project/file/rad-fetch-source.js";
 import {
+	buildLegacyPackedSogArchive,
 	isProjectPackageFileSource,
 	isProjectPackagePackedSplatSource,
 } from "../../project/package-legacy.js";
@@ -111,17 +111,6 @@ function getRadBundleLocalBounds(radBundle, key) {
 		createBox3FromSerializable(radBundle?.bounds?.[key]) ??
 		createBox3FromSerializable(radBundle?.bounds)
 	);
-}
-
-function attachRadBundleRuntimeCleanup(mesh, runtime) {
-	if (!mesh || !runtime) {
-		return;
-	}
-	const dispose = mesh.dispose?.bind(mesh);
-	mesh.dispose = () => {
-		runtime.unregister?.();
-		dispose?.();
-	};
 }
 
 export function createSceneAssetSourceLoadingController({
@@ -237,6 +226,7 @@ export function createSceneAssetSourceLoadingController({
 
 	async function createPackedSplatsFromSourceData({
 		inputBytes,
+		file,
 		extraFiles = undefined,
 		fileType = undefined,
 		pathOrUrl = undefined,
@@ -275,23 +265,42 @@ export function createSceneAssetSourceLoadingController({
 		reportSplatLoadStage(onProgress, "decode-source", {
 			sourceKind: "encoded-splat",
 		});
-		const unpacked = await unpackSplats({
-			input: inputBytes,
-			extraFiles,
-			fileType,
-			pathOrUrl,
-		});
+		let input;
+		if (fileType === SplatFileType.PCSOGS && extraFiles) {
+			input = {
+				fileBytes: await buildLegacyPackedSogArchive(inputBytes, extraFiles),
+				fileType: SplatFileType.PCSOGSZIP,
+			};
+		} else if (file) {
+			input = { stream: file.stream(), streamLength: file.size, fileType };
+		} else {
+			input = { fileBytes: inputBytes, fileType };
+		}
 		reportSplatLoadStage(onProgress, "init-packed-splats", {
 			sourceKind: "encoded-splat",
 		});
-		const packedSplats = new PackedSplats({
-			packedArray: unpacked.packedArray,
-			numSplats: unpacked.numSplats,
-			extra: unpacked.extra ?? {},
-			splatEncoding: unpacked.splatEncoding,
-		});
-		await packedSplats.initialized;
-		return packedSplats;
+		const packedSplats = new PackedSplats({ ...input, fileName: pathOrUrl });
+		try {
+			return await packedSplats.initialized;
+		} catch (error) {
+			packedSplats.dispose();
+			if (
+				fileType !== SplatFileType.PLY &&
+				getProjectPathExtension(pathOrUrl) !== "ply"
+			)
+				throw error;
+			const { normalizeBinaryPly } = await import(
+				"../../engine/ply-byte-order.js"
+			);
+			const data = file ? await file.arrayBuffer() : inputBytes;
+			const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+			const normalized = normalizeBinaryPly(bytes);
+			if (normalized === bytes) throw error;
+			return new PackedSplats({
+				fileBytes: normalized,
+				fileType: SplatFileType.PLY,
+			}).initialized;
+		}
 	}
 
 	async function loadSplatAssetFromSource(
@@ -314,6 +323,7 @@ export function createSceneAssetSourceLoadingController({
 		const createPackedSplatAsset = async ({
 			fileName,
 			inputBytes,
+			file,
 			extraFiles = undefined,
 			fileType = undefined,
 			pathOrUrl = undefined,
@@ -326,6 +336,7 @@ export function createSceneAssetSourceLoadingController({
 		}) => {
 			const packedSplats = await createPackedSplatsFromSourceData({
 				inputBytes,
+				file,
 				extraFiles,
 				fileType,
 				pathOrUrl,
@@ -380,30 +391,28 @@ export function createSceneAssetSourceLoadingController({
 			reportSplatLoadStage(onProgress, "decode-source", {
 				sourceKind: "rad-bundle",
 			});
-			const runtime = await registerProjectRadBundle(radBundle);
-			if (!runtime?.rootUrl) {
-				return null;
-			}
+			const fetchSource = createRadBundleFetchSource(radBundle);
+			const pagedSplats = new PagedSplats({
+				fetchSource,
+				fileType: SplatFileType.RAD,
+			});
+			let mesh;
 			try {
 				reportSplatLoadStage(onProgress, "init-packed-splats", {
 					sourceKind: "rad-bundle",
 				});
-				const pagedSplats = new PagedSplats({
-					rootUrl: runtime.rootUrl,
-					fileType: SplatFileType.RAD,
-				});
-				await pagedSplats.getRadMeta?.();
+				const { meta } = await pagedSplats.getRadMeta();
+				fetchSource.validateChunks(meta);
 				reportSplatLoadStage(onProgress, "build-bounds");
 				const localBoundsHint = getRadBundleLocalBounds(radBundle, "local");
 				const localCenterBoundsHint =
 					getRadBundleLocalBounds(radBundle, "center") ?? localBoundsHint;
 				reportSplatLoadStage(onProgress, "init-splat-mesh");
-				const mesh = new SplatMesh({
+				mesh = new SplatMesh({
 					paged: pagedSplats,
 					fileName: source.fileName,
 					lod: true,
 				});
-				attachRadBundleRuntimeCleanup(mesh, runtime);
 				enableSparkSplatMeshWorldToView(mesh);
 				await mesh.initialized;
 				reportSplatLoadStage(onProgress, "register-scene");
@@ -417,13 +426,14 @@ export function createSceneAssetSourceLoadingController({
 					localBoundsHint,
 					localCenterBoundsHint,
 				});
-				asset.radBundleRuntime = runtime;
+				asset.radBundleRuntime = fetchSource;
 				if (Number.isFinite(insertIndex)) {
 					moveRegisteredAssetToIndex(asset, insertIndex);
 				}
 				return asset;
 			} catch (error) {
-				await runtime.unregister?.();
+				if (mesh) mesh.dispose();
+				else pagedSplats.dispose();
 				throw error;
 			}
 		};
@@ -440,25 +450,15 @@ export function createSceneAssetSourceLoadingController({
 						`[camera-frames] embedded RAD streaming failed for "${displayName}", falling back to FullData.`,
 						error,
 					);
-					reportSplatLoadStage(onProgress, "materialize", {
-						sourceKind: "raw-packed-splat",
-					});
-					return await loadSplatAssetFromSource(
-						await materializeProjectFilePackedSplatFullData(source, {
-							preserveReusableQualityRadBundle: true,
-						}),
-						{ insertIndex, onProgress },
-					);
 				}
 			}
 			if (hasProjectFilePackedSplatDeferredFullData(source)) {
 				reportSplatLoadStage(onProgress, "materialize", {
 					sourceKind: "raw-packed-splat",
 				});
-				return await loadSplatAssetFromSource(
-					await materializeProjectFilePackedSplatFullData(source),
-					{ insertIndex, onProgress },
-				);
+				await materializeProjectFilePackedSplatFullData(source, {
+					preserveReusableQualityRadBundle: true,
+				});
 			}
 			return createPackedSplatAsset({
 				fileName: source.fileName,
@@ -516,7 +516,7 @@ export function createSceneAssetSourceLoadingController({
 			reportSplatLoadStage(onProgress, "read-bytes");
 			return createPackedSplatAsset({
 				fileName,
-				inputBytes: new Uint8Array(await file.arrayBuffer()),
+				file,
 				pathOrUrl: fileName,
 				persistentSource,
 			});
@@ -531,7 +531,7 @@ export function createSceneAssetSourceLoadingController({
 		reportSplatLoadStage(onProgress, "read-bytes");
 		return createPackedSplatAsset({
 			fileName: fetchedFile.name,
-			inputBytes: new Uint8Array(await fetchedFile.arrayBuffer()),
+			file: fetchedFile,
 			pathOrUrl: source,
 			persistentSource,
 		});
@@ -589,7 +589,6 @@ export function createSceneAssetSourceLoadingController({
 		}
 		if (previousPagedSplats && previousPagedSplats !== nextPackedSplats) {
 			previousPagedSplats.dispose?.();
-			await asset.radBundleRuntime?.unregister?.();
 			asset.radBundleRuntime = null;
 		}
 		asset.source = fullSource;

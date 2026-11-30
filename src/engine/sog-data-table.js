@@ -1,325 +1,103 @@
-import { PlyReader, SpzReader } from "./spark-integration/spark-symbols.js";
+import {
+	Column,
+	getSHBands,
+	MemoryReadFileSystem,
+	processDataTable,
+	readPly,
+	readSpz,
+} from "@playcanvas/splat-transform";
+import { normalizeBinaryPly } from "./ply-byte-order.js";
 
-const BASE_SOG_COLUMN_NAMES = [
-	"x",
-	"y",
-	"z",
-	"scale_0",
-	"scale_1",
-	"scale_2",
-	"f_dc_0",
-	"f_dc_1",
-	"f_dc_2",
-	"opacity",
-	"rot_0",
-	"rot_1",
-	"rot_2",
-	"rot_3",
-];
-
-const SH_COEFFICIENTS_BY_BAND = [0, 3, 8, 15];
-const SH_C0 = 0.28209479177387814;
-
-function getPathExtension(value) {
-	const clean = String(value ?? "")
-		.trim()
-		.replace(/\\/g, "/")
-		.split("?")[0]
-		.split("#")[0]
-		.toLowerCase();
-	const lastDot = clean.lastIndexOf(".");
-	return lastDot >= 0 ? clean.slice(lastDot + 1) : "";
-}
-
-export function normalizeMaxShBands(value, fallback = 2) {
-	const nextValue = Number(value);
-	if (!Number.isFinite(nextValue)) {
-		return fallback;
-	}
-	return Math.max(0, Math.min(3, Math.trunc(nextValue)));
-}
-
-export function getSogColumnNames(maxShBands = 2) {
-	const normalizedBands = normalizeMaxShBands(maxShBands);
-	const shCoefficientCount = SH_COEFFICIENTS_BY_BAND[normalizedBands];
-	const shColumnNames = Array.from(
-		{ length: shCoefficientCount * 3 },
-		(_, index) => `f_rest_${index}`,
-	);
-	return [...BASE_SOG_COLUMN_NAMES, ...shColumnNames];
-}
-
-function createSerializedSogColumns(numRows, maxShBands = 2) {
-	const columnNames = getSogColumnNames(maxShBands);
-	const columnData = columnNames.map(() => new Float32Array(numRows));
-	return {
-		numRows,
-		maxShBands: normalizeMaxShBands(maxShBands),
-		columnNames,
-		columnData,
-	};
-}
-
-function getColumnLookup(serializedColumns) {
-	return Object.fromEntries(
-		serializedColumns.columnNames.map((name, index) => [
-			name,
-			serializedColumns.columnData[index],
-		]),
-	);
-}
-
-function toLogScale(value) {
-	return Math.log(Math.max(Number(value ?? 0), 1e-8));
-}
-
-function toLogit(value) {
-	const normalized = Math.max(0, Math.min(1, Number(value ?? 0)));
-	if (normalized <= 0) {
-		return -400;
-	}
-	if (normalized >= 1) {
-		return 400;
-	}
-	return -Math.log(1 / normalized - 1);
-}
-
-function toShDc(value) {
-	return (Math.max(0, Math.min(1, Number(value ?? 0))) - 0.5) / SH_C0;
-}
-
-function writeBaseSplatRow(columnsByName, index, row) {
-	columnsByName.x[index] = Number(row.x ?? 0);
-	columnsByName.y[index] = Number(row.y ?? 0);
-	columnsByName.z[index] = Number(row.z ?? 0);
-	columnsByName.scale_0[index] = toLogScale(row.scaleX);
-	columnsByName.scale_1[index] = toLogScale(row.scaleY);
-	columnsByName.scale_2[index] = toLogScale(row.scaleZ);
-	columnsByName.f_dc_0[index] = toShDc(row.r);
-	columnsByName.f_dc_1[index] = toShDc(row.g);
-	columnsByName.f_dc_2[index] = toShDc(row.b);
-	columnsByName.opacity[index] = toLogit(row.opacity);
-	columnsByName.rot_0[index] = Number(row.quatW ?? 1);
-	columnsByName.rot_1[index] = Number(row.quatX ?? 0);
-	columnsByName.rot_2[index] = Number(row.quatY ?? 0);
-	columnsByName.rot_3[index] = Number(row.quatZ ?? 0);
-}
-
-function writeShBand(
-	columnsByName,
-	index,
-	targetCoefficientCount,
-	targetOffset,
-	band,
-) {
-	if (
-		!(band instanceof Float32Array) ||
-		targetCoefficientCount <= targetOffset
-	) {
-		return 0;
-	}
-
-	const sourceCoefficientCount = Math.floor(band.length / 3);
-	if (sourceCoefficientCount <= 0) {
-		return 0;
-	}
-
-	const copyCount = Math.min(
-		sourceCoefficientCount,
-		targetCoefficientCount - targetOffset,
-	);
-	for (let channel = 0; channel < 3; channel += 1) {
-		const sourceBase = channel * sourceCoefficientCount;
-		const targetBase = channel * targetCoefficientCount + targetOffset;
-		for (let coefficient = 0; coefficient < copyCount; coefficient += 1) {
-			const targetColumn = columnsByName[`f_rest_${targetBase + coefficient}`];
-			if (targetColumn) {
-				targetColumn[index] = Number(band[sourceBase + coefficient] ?? 0);
-			}
+// Spark displays SPZ in its native RUB coordinates. PlayCanvas decodes SPZ
+// to RDF. Undo that basis change for positions, rotations and real SH before
+// writing the SOG that Spark will display in the same asset transform.
+function restoreSparkSpzCoordinates(table) {
+	const names = ["y", "z", "rot_2", "rot_3"];
+	const coefficients = (getSHBands(table) + 1) ** 2 - 1;
+	for (let channel = 0; channel < 3; channel++) {
+		for (const index of [0, 1, 3, 6, 8, 10, 11, 13]) {
+			if (index < coefficients)
+				names.push(`f_rest_${channel * coefficients + index}`);
 		}
 	}
-	return copyCount;
-}
-
-function writeShRow(columnsByName, index, maxShBands, sh1, sh2, sh3) {
-	const targetCoefficientCount = SH_COEFFICIENTS_BY_BAND[maxShBands];
-	if (targetCoefficientCount <= 0) {
-		return;
-	}
-
-	let targetOffset = 0;
-	targetOffset += writeShBand(
-		columnsByName,
-		index,
-		targetCoefficientCount,
-		targetOffset,
-		sh1,
-	);
-	targetOffset += writeShBand(
-		columnsByName,
-		index,
-		targetCoefficientCount,
-		targetOffset,
-		sh2,
-	);
-	writeShBand(columnsByName, index, targetCoefficientCount, targetOffset, sh3);
-}
-
-async function readSogColumnsFromPly(
-	bytes,
-	{ maxShBands = 2, onStage = null } = {},
-) {
-	onStage?.("parse-header");
-	const reader = new PlyReader({ fileBytes: bytes });
-	await reader.parseHeader();
-	const serializedColumns = createSerializedSogColumns(
-		reader.numSplats,
-		maxShBands,
-	);
-	const columnsByName = getColumnLookup(serializedColumns);
-	onStage?.("parse-ply");
-	reader.parseSplats(
-		(
-			index,
-			x,
-			y,
-			z,
-			scaleX,
-			scaleY,
-			scaleZ,
-			quatX,
-			quatY,
-			quatZ,
-			quatW,
-			opacity,
-			r,
-			g,
-			b,
-		) => {
-			writeBaseSplatRow(columnsByName, index, {
-				x,
-				y,
-				z,
-				scaleX,
-				scaleY,
-				scaleZ,
-				quatX,
-				quatY,
-				quatZ,
-				quatW,
-				opacity,
-				r,
-				g,
-				b,
-			});
-		},
-		(index, sh1, sh2, sh3) => {
-			writeShRow(
-				columnsByName,
-				index,
-				serializedColumns.maxShBands,
-				sh1,
-				sh2,
-				sh3,
-			);
-		},
-	);
-	return serializedColumns;
-}
-
-async function readSogColumnsFromSpz(
-	bytes,
-	{ maxShBands = 2, onStage = null } = {},
-) {
-	onStage?.("parse-header");
-	const reader = new SpzReader({ fileBytes: bytes });
-	await reader.parseHeader();
-	const serializedColumns = createSerializedSogColumns(
-		reader.numSplats,
-		maxShBands,
-	);
-	const columnsByName = getColumnLookup(serializedColumns);
-	onStage?.("parse-spz");
-	await reader.parseSplats(
-		(index, x, y, z) => {
-			columnsByName.x[index] = Number(x ?? 0);
-			columnsByName.y[index] = Number(y ?? 0);
-			columnsByName.z[index] = Number(z ?? 0);
-		},
-		(index, alpha) => {
-			columnsByName.opacity[index] = toLogit(alpha);
-		},
-		(index, r, g, b) => {
-			columnsByName.f_dc_0[index] = toShDc(r);
-			columnsByName.f_dc_1[index] = toShDc(g);
-			columnsByName.f_dc_2[index] = toShDc(b);
-		},
-		(index, scaleX, scaleY, scaleZ) => {
-			columnsByName.scale_0[index] = toLogScale(scaleX);
-			columnsByName.scale_1[index] = toLogScale(scaleY);
-			columnsByName.scale_2[index] = toLogScale(scaleZ);
-		},
-		(index, quatX, quatY, quatZ, quatW) => {
-			columnsByName.rot_0[index] = Number(quatW ?? 1);
-			columnsByName.rot_1[index] = Number(quatX ?? 0);
-			columnsByName.rot_2[index] = Number(quatY ?? 0);
-			columnsByName.rot_3[index] = Number(quatZ ?? 0);
-		},
-		(index, sh1, sh2, sh3) => {
-			writeShRow(
-				columnsByName,
-				index,
-				serializedColumns.maxShBands,
-				sh1,
-				sh2,
-				sh3,
-			);
-		},
-	);
-	return serializedColumns;
-}
-
-export async function readSerializedSogColumnsFromInput(
-	{ inputBytes, inputFileName, sogMaxShBands = 2, fileType = null } = {},
-	{ onStage = null } = {},
-) {
-	const bytes =
-		inputBytes instanceof Uint8Array
-			? inputBytes
-			: new Uint8Array(inputBytes ?? new ArrayBuffer(0));
-	const inputKind = (fileType ?? getPathExtension(inputFileName)).toLowerCase();
-
-	switch (inputKind) {
-		case "ply":
-			return await readSogColumnsFromPly(bytes, {
-				maxShBands: sogMaxShBands,
-				onStage,
-			});
-		case "spz":
-			return await readSogColumnsFromSpz(bytes, {
-				maxShBands: sogMaxShBands,
-				onStage,
-			});
-		default:
-			throw new Error(
-				`SOG compression currently supports embedded PLY/SPZ sources. Received "${inputKind || "unknown"}".`,
-			);
+	for (const name of names) {
+		const values = table.getColumnByName(name).data;
+		for (let i = 0; i < values.length; i++) values[i] = -values[i];
 	}
 }
 
-export function buildDataTableFromSerializedSogColumns(
-	serializedColumns,
-	{ Column, DataTable },
-) {
-	return new DataTable(
-		serializedColumns.columnNames.map(
-			(name, index) =>
-				new Column(
-					name,
-					serializedColumns.columnData[index] instanceof Float32Array
-						? serializedColumns.columnData[index]
-						: new Float32Array(serializedColumns.columnData[index]),
-				),
-		),
+const channelDivisors = {
+	int8: 127,
+	uint8: 255,
+	int16: 32767,
+	uint16: 65535,
+	int32: 2147483647,
+	uint32: 4294967295,
+};
+
+function completePointCloudColumns(table) {
+	for (const [names, defaults] of [
+		[
+			["scale_0", "scale_1", "scale_2"],
+			[Math.log(0.001), Math.log(0.001), Math.log(0.001)],
+		],
+		[
+			["rot_0", "rot_1", "rot_2", "rot_3"],
+			[1, 0, 0, 0],
+		],
+	]) {
+		if (names.every((name) => table.hasColumn(name))) continue;
+		for (const [i, name] of names.entries()) {
+			table.removeColumn(name);
+			table.addColumn(
+				new Column(name, new Float32Array(table.numRows).fill(defaults[i])),
+			);
+		}
+	}
+	for (const [i, channel] of ["red", "green", "blue", "alpha"].entries()) {
+		const name = i === 3 ? "opacity" : `f_dc_${i}`;
+		if (table.hasColumn(name)) continue;
+		const source = table.getColumnByName(channel);
+		const divisor = channelDivisors[source?.dataType] ?? 1;
+		const values = new Float32Array(table.numRows);
+		for (let row = 0; row < values.length; row++) {
+			const value = source ? source.data[row] / divisor : 1;
+			values[row] =
+				i === 3
+					? Math.log(value / (1 - value))
+					: (value - 0.5) / 0.28209479177387814;
+		}
+		table.addColumn(new Column(name, values));
+	}
+}
+
+// Decode and limit SH bands in the compression worker so full-resolution
+// floating-point columns never have to cross the main-thread boundary.
+export async function readSogDataTable(fileName, inputBytes, maxShBands = 2) {
+	const extension = fileName.split(".").pop().toLowerCase();
+	if (extension !== "ply" && extension !== "spz") {
+		throw new Error(`Unsupported SOG compression input: ${fileName}`);
+	}
+	const fs = new MemoryReadFileSystem();
+	fs.set(
+		fileName,
+		extension === "ply" ? normalizeBinaryPly(inputBytes) : inputBytes,
 	);
+	const source = await fs.createSource(fileName);
+	try {
+		const table = await (extension === "ply"
+			? readPly(source)
+			: readSpz(source));
+		const bands = Number.isFinite(maxShBands)
+			? Math.max(0, Math.min(3, Math.trunc(maxShBands)))
+			: 2;
+		const filtered = await processDataTable(table, [
+			{ kind: "filterBands", value: bands },
+		]);
+		if (extension === "spz") restoreSparkSpzCoordinates(filtered);
+		else completePointCloudColumns(filtered);
+		return filtered;
+	} finally {
+		source.close();
+	}
 }

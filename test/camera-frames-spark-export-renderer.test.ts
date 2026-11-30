@@ -57,7 +57,6 @@ function createRendererStub() {
 		superXY: DEFAULT_EXPORT_SUPER_XY,
 		superPixels: null,
 		targetPixels: null,
-		encodeLinear: false,
 		autoUpdate: true,
 		update() {},
 		renderTargetCalls: 0,

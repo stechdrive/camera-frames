@@ -73,7 +73,6 @@ export function createSparkExportRendererManager({ sourceSpark }) {
 			superXY,
 			superPixels: exportSuperPixels,
 			targetPixels: exportTargetPixels,
-			encodeLinear: true,
 		});
 	}
 

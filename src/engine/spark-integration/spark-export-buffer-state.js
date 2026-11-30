@@ -15,7 +15,6 @@ export function captureSparkExportBufferState(sourceSpark) {
 		superXY: Number.isFinite(target.superXY) ? target.superXY : 1,
 		superPixels: target.superPixels ?? null,
 		targetPixels: target.targetPixels ?? null,
-		encodeLinear: target.encodeLinear === true,
 	};
 }
 
@@ -27,7 +26,6 @@ export function assignSparkExportBufferState(
 		superXY = 1,
 		superPixels = null,
 		targetPixels = null,
-		encodeLinear = false,
 	} = {},
 ) {
 	const targetSpark = assertSparkExportBufferStateTarget(sourceSpark);
@@ -36,7 +34,6 @@ export function assignSparkExportBufferState(
 	targetSpark.superXY = superXY;
 	targetSpark.superPixels = superPixels;
 	targetSpark.targetPixels = targetPixels;
-	targetSpark.encodeLinear = encodeLinear;
 	return targetSpark;
 }
 

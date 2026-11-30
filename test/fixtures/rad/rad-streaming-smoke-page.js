@@ -5,6 +5,8 @@ import {
 	SplatMesh,
 } from "@sparkjsdev/spark";
 import * as THREE from "three";
+import { createRadBundleFetchSource } from "../../../src/project/file/rad-fetch-source.js";
+import { materializeRadBundleToPackedSplatData } from "../../../src/project/file/rad-unlod.js";
 
 const DEFAULT_FRAME_COUNT = 120;
 const DEFAULT_TIMEOUT_MS = 45000;
@@ -24,14 +26,11 @@ export async function runRadStreamingSmoke({
 		userAgent: navigator.userAgent,
 	};
 
-	let blobUrl = null;
 	let canvas = null;
 	let renderer = null;
 	let spark = null;
 	let mesh = null;
 	let pagedSplats = null;
-	let originalFetch = null;
-	let radRuntime = null;
 
 	const check = (name, ok, details = {}) => {
 		const entry = { name, ok: Boolean(ok), details };
@@ -58,77 +57,16 @@ export async function runRadStreamingSmoke({
 		});
 
 		const blob = new Blob([radBytes], { type: "application/octet-stream" });
-		blobUrl = URL.createObjectURL(blob);
-
-		const blobRange = await probeBlobRange(blobUrl, radBytes.byteLength);
-		observations.blobRange = blobRange;
-		check(
-			"blob-range-partial",
-			blobRange.status === 206 &&
-				blobRange.byteLength > 0 &&
-				blobRange.byteLength < radBytes.byteLength,
-			blobRange,
-		);
-
-		const serviceWorkerRange = await probeServiceWorkerRadBundle({
-			rootName: bundleInput.root.name,
-			rootBlob: blob,
-			totalBytes: radBytes.byteLength,
-			chunks: bundleInput.chunks,
-		});
-		radRuntime = serviceWorkerRange.runtime;
-		observations.serviceWorkerRange = serviceWorkerRange.summary;
-		check(
-			"service-worker-range-partial",
-			serviceWorkerRange.summary.status === 206 &&
-				serviceWorkerRange.summary.byteLength > 0 &&
-				serviceWorkerRange.summary.byteLength < radBytes.byteLength,
-			serviceWorkerRange.summary,
-		);
-
-		const rootUrl = radRuntime?.rootUrl ?? blobUrl;
 		const fetchLog = [];
-		originalFetch = globalThis.fetch.bind(globalThis);
-		globalThis.fetch = async (input, init) => {
-			const requestUrl = getFetchUrl(input);
-			const range = getFetchRange(input, init);
-			const begin = performance.now();
-			try {
-				const response = await originalFetch(input, init);
-				const clone = response.clone();
-				let byteLength = null;
-				try {
-					byteLength = (await clone.arrayBuffer()).byteLength;
-				} catch {
-					byteLength = null;
-				}
-				fetchLog.push({
-					urlKind: requestUrl.startsWith("blob:") ? "blob" : "url",
-					name: summarizeFetchName(requestUrl),
-					range,
-					status: response.status,
-					ok: response.ok,
-					contentRange: response.headers.get("Content-Range"),
-					contentLength: response.headers.get("Content-Length"),
-					byteLength,
-					durationMs: roundMs(performance.now() - begin),
-				});
-				return response;
-			} catch (error) {
-				fetchLog.push({
-					urlKind: requestUrl.startsWith("blob:") ? "blob" : "url",
-					name: summarizeFetchName(requestUrl),
-					range,
-					ok: false,
-					error: formatError(error),
-					durationMs: roundMs(performance.now() - begin),
-				});
-				throw error;
-			}
-		};
-
+		const fetchSource = observeRadReads(
+			{
+				root: { name: bundleInput.root.name, blob },
+				chunks: bundleInput.chunks,
+			},
+			fetchLog,
+		);
 		pagedSplats = new PagedSplats({
-			rootUrl,
+			fetchSource,
 			fileType: SplatFileType.RAD,
 		});
 		const metaResult = await withTimeout(
@@ -137,6 +75,17 @@ export async function runRadStreamingSmoke({
 			"RAD metadata read timed out",
 		);
 		const meta = metaResult.meta;
+		if (fixtureName.split(/[\\/]/).pop() === "tiny-splats-lod.rad") {
+			const editable = await materializeRadBundleToPackedSplatData(bundleInput);
+			check(
+				"compressed-rad-editable-leaves",
+				editable.numSplats === 64 && !editable.splatEncoding.lodOpacity,
+				{
+					leaves: editable.numSplats,
+					total: meta.count,
+				},
+			);
+		}
 		observations.radMeta = summarizeRadMeta(metaResult);
 		check(
 			"rad-header-readable",
@@ -232,9 +181,6 @@ export async function runRadStreamingSmoke({
 		};
 		observations.fetchLog = fetchLog;
 		observations.fetchSummary = summarizeFetches(fetchLog);
-		observations.rootUrlKind = rootUrl.startsWith("blob:")
-			? "blob"
-			: "service-worker";
 
 		check("rendered-frame", renderedFrames > 0, observations.render);
 		check("paged-runtime-attached", Boolean(pagedSplats.pager), {
@@ -262,9 +208,6 @@ export async function runRadStreamingSmoke({
 			details: formatError(error),
 		});
 	} finally {
-		if (originalFetch) {
-			globalThis.fetch = originalFetch;
-		}
 		try {
 			mesh?.removeFromParent();
 			mesh?.dispose?.();
@@ -276,11 +219,7 @@ export async function runRadStreamingSmoke({
 		try {
 			renderer?.dispose?.();
 		} catch {}
-		try {
-			await radRuntime?.unregister?.();
-		} catch {}
 		canvas?.remove();
-		if (blobUrl) URL.revokeObjectURL(blobUrl);
 	}
 
 	observations.durationMs = roundMs(performance.now() - startedAt);
@@ -308,14 +247,11 @@ export async function runEmbeddedRadProjectSmoke({
 		userAgent: navigator.userAgent,
 	};
 
-	let blobUrl = null;
 	let canvas = null;
 	let renderer = null;
 	let spark = null;
 	let mesh = null;
 	let pagedSplats = null;
-	let originalFetch = null;
-	let radRuntime = null;
 
 	const check = (name, ok, details = {}) => {
 		const entry = { name, ok: Boolean(ok), details };
@@ -380,76 +316,9 @@ export async function runEmbeddedRadProjectSmoke({
 			chunks: chunks.length,
 		});
 
-		const rootName = source?.radBundle?.root?.name ?? "embedded-lod.rad";
-		blobUrl = URL.createObjectURL(rootBlob);
-		const blobRange = await probeBlobRange(blobUrl, rootBlob.size);
-		observations.blobRange = blobRange;
-		check(
-			"blob-range-partial",
-			blobRange.status === 206 &&
-				blobRange.byteLength > 0 &&
-				blobRange.byteLength < rootBlob.size,
-			blobRange,
-		);
-
-		const serviceWorkerRange = await probeServiceWorkerRadBundle({
-			rootName,
-			rootBlob,
-			totalBytes: rootBlob.size,
-			chunks,
-		});
-		radRuntime = serviceWorkerRange.runtime;
-		observations.serviceWorkerRange = serviceWorkerRange.summary;
-		check(
-			"service-worker-range-partial",
-			serviceWorkerRange.summary.status === 206 &&
-				serviceWorkerRange.summary.byteLength > 0 &&
-				serviceWorkerRange.summary.byteLength < rootBlob.size,
-			serviceWorkerRange.summary,
-		);
-
 		const fetchLog = [];
-		originalFetch = globalThis.fetch.bind(globalThis);
-		globalThis.fetch = async (input, init) => {
-			const requestUrl = getFetchUrl(input);
-			const range = getFetchRange(input, init);
-			const begin = performance.now();
-			try {
-				const response = await originalFetch(input, init);
-				const clone = response.clone();
-				let byteLength = null;
-				try {
-					byteLength = (await clone.arrayBuffer()).byteLength;
-				} catch {
-					byteLength = null;
-				}
-				fetchLog.push({
-					urlKind: requestUrl.startsWith("blob:") ? "blob" : "url",
-					name: summarizeFetchName(requestUrl),
-					range,
-					status: response.status,
-					ok: response.ok,
-					contentRange: response.headers.get("Content-Range"),
-					contentLength: response.headers.get("Content-Length"),
-					byteLength,
-					durationMs: roundMs(performance.now() - begin),
-				});
-				return response;
-			} catch (error) {
-				fetchLog.push({
-					urlKind: requestUrl.startsWith("blob:") ? "blob" : "url",
-					name: summarizeFetchName(requestUrl),
-					range,
-					ok: false,
-					error: formatError(error),
-					durationMs: roundMs(performance.now() - begin),
-				});
-				throw error;
-			}
-		};
-
 		pagedSplats = new PagedSplats({
-			rootUrl: radRuntime.rootUrl,
+			fetchSource: observeRadReads(source.radBundle, fetchLog),
 			fileType: SplatFileType.RAD,
 		});
 		const metaResult = await withTimeout(
@@ -553,7 +422,6 @@ export async function runEmbeddedRadProjectSmoke({
 		};
 		observations.fetchLog = fetchLog;
 		observations.fetchSummary = summarizeFetches(fetchLog);
-		observations.rootUrlKind = "service-worker";
 
 		check("rendered-frame", renderedFrames > 0, observations.render);
 		check("paged-runtime-attached", Boolean(pagedSplats.pager), {
@@ -581,9 +449,6 @@ export async function runEmbeddedRadProjectSmoke({
 			details: formatError(error),
 		});
 	} finally {
-		if (originalFetch) {
-			globalThis.fetch = originalFetch;
-		}
 		try {
 			mesh?.removeFromParent();
 			mesh?.dispose?.();
@@ -595,11 +460,7 @@ export async function runEmbeddedRadProjectSmoke({
 		try {
 			renderer?.dispose?.();
 		} catch {}
-		try {
-			await radRuntime?.unregister?.();
-		} catch {}
 		canvas?.remove();
-		if (blobUrl) URL.revokeObjectURL(blobUrl);
 	}
 
 	observations.durationMs = roundMs(performance.now() - startedAt);
@@ -836,23 +697,6 @@ export async function runEmbeddedRadProjectFullDataSwapSmoke({
 	};
 }
 
-async function probeBlobRange(blobUrl, totalBytes) {
-	const response = await fetch(blobUrl, {
-		headers: {
-			Range: "bytes=0-31",
-		},
-	});
-	const bytes = await response.arrayBuffer();
-	return {
-		status: response.status,
-		ok: response.ok,
-		contentRange: response.headers.get("Content-Range"),
-		contentLength: response.headers.get("Content-Length"),
-		byteLength: bytes.byteLength,
-		totalBytes,
-	};
-}
-
 async function loadProjectBytes({ ssprojBase64, ssprojUrl }) {
 	if (ssprojUrl) {
 		const response = await fetch(ssprojUrl);
@@ -961,48 +805,19 @@ function normalizeRadBundleInput({ radBase64, radBundleBase64, fixtureName }) {
 	};
 }
 
-async function probeServiceWorkerRadBundle({
-	rootName,
-	rootBlob,
-	totalBytes,
-	chunks = [],
-}) {
-	const { registerProjectRadBundle } = await import(
-		"/src/engine/rad-bundle-service-worker-client.js"
-	);
-	const runtime = await registerProjectRadBundle({
-		kind: "spark-rad-bundle",
-		version: 1,
-		root: {
-			name: rootName,
-			blob: rootBlob,
-		},
-		chunks: chunks.map((entry) => ({
-			name: entry.name,
-			blob:
-				entry.blob instanceof Blob
-					? entry.blob
-					: new Blob([entry.bytes], { type: "application/octet-stream" }),
-		})),
-	});
-	const response = await fetch(runtime.rootUrl, {
-		headers: {
-			Range: "bytes=0-31",
-		},
-	});
-	const bytes = await response.arrayBuffer();
+function observeRadReads(bundle, log) {
+	const fetcher = createRadBundleFetchSource(bundle);
 	return {
-		runtime,
-		summary: {
-			status: response.status,
-			ok: response.ok,
-			rootUrlKind: runtime.rootUrl.startsWith("blob:")
-				? "blob"
-				: "service-worker",
-			contentRange: response.headers.get("Content-Range"),
-			contentLength: response.headers.get("Content-Length"),
-			byteLength: bytes.byteLength,
-			totalBytes,
+		...fetcher,
+		async fetchRange(signal, offset, length) {
+			const bytes = await fetcher.fetchRange(signal, offset, length);
+			log.push({ offset, requested: length, byteLength: bytes.byteLength });
+			return bytes;
+		},
+		async fetchChunkFile(signal, name) {
+			const bytes = await fetcher.fetchChunkFile(signal, name);
+			log.push({ name, byteLength: bytes.byteLength });
+			return bytes;
 		},
 	};
 }
@@ -1017,37 +832,6 @@ function decodeBase64(value) {
 		bytes[index] = binary.charCodeAt(index);
 	}
 	return bytes;
-}
-
-function getFetchUrl(input) {
-	if (typeof input === "string") return input;
-	if (input instanceof URL) return input.toString();
-	if (input instanceof Request) return input.url;
-	return String(input);
-}
-
-function getFetchRange(input, init) {
-	const headers = new Headers();
-	if (input instanceof Request) {
-		input.headers.forEach((value, key) => {
-			headers.set(key, value);
-		});
-	}
-	if (init?.headers) {
-		new Headers(init.headers).forEach((value, key) => {
-			headers.set(key, value);
-		});
-	}
-	return headers.get("Range") ?? headers.get("range");
-}
-
-function summarizeFetchName(value) {
-	try {
-		const url = new URL(value, window.location.href);
-		return url.pathname.split("/").filter(Boolean).pop() ?? "";
-	} catch {
-		return String(value).startsWith("blob:") ? "blob" : "";
-	}
 }
 
 function summarizeRadMeta({ meta, chunksStart }) {
@@ -1090,50 +874,26 @@ function sampleFrame(frame, pagedSplats, fetchLog) {
 	};
 }
 
-function summarizeFetches(fetchLog) {
-	const rangeFetches = fetchLog.filter((entry) => entry.range);
-	const chunkFetches = fetchLog.filter((entry) => isChunkFetch(entry));
+function summarizeFetches(log) {
 	return {
-		total: fetchLog.length,
-		range: rangeFetches.length,
-		chunk: chunkFetches.length,
-		statuses: Object.fromEntries(
-			[...new Set(fetchLog.map((entry) => entry.status).filter(Boolean))].map(
-				(status) => [
-					String(status),
-					fetchLog.filter((entry) => entry.status === status).length,
-				],
-			),
-		),
-		ranges: rangeFetches.map((entry) => ({
-			range: entry.range,
-			status: entry.status,
-			byteLength: entry.byteLength,
-			contentRange: entry.contentRange,
-		})),
+		total: log.length,
+		range: log.filter((entry) => entry.offset !== undefined).length,
+		chunk: log.filter((entry) => entry.name || entry.offset > 0).length,
 	};
 }
 
-function hasRadRangeFetch(fetchLog) {
-	return fetchLog.some((entry) => entry.range && entry.status === 206);
+function hasRadRangeFetch(log) {
+	return log.some(
+		(entry) =>
+			entry.offset === 0 &&
+			entry.byteLength > 0 &&
+			entry.byteLength <= entry.requested,
+	);
 }
 
-function hasChunkFetch(fetchLog) {
-	return fetchLog.some((entry) => isChunkFetch(entry));
-}
-
-function isChunkRange(range) {
-	return typeof range === "string" && !range.startsWith("bytes=0-");
-}
-
-function isChunkFetch(entry) {
-	if (isChunkRange(entry.range) && entry.status === 206) {
-		return true;
-	}
-	return (
-		typeof entry.name === "string" &&
-		entry.name.endsWith(".radc") &&
-		(entry.status === 200 || entry.status === 206)
+function hasChunkFetch(log) {
+	return log.some(
+		(entry) => (entry.name || entry.offset > 0) && entry.byteLength > 0,
 	);
 }
 

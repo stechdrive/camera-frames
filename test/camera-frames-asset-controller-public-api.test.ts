@@ -479,7 +479,7 @@ function createAssetControllerForPublicApiTest({
 	assert.equal(
 		fullDataLoads,
 		1,
-		"RAD-backed assets must fall back to FullData when Service Worker streaming is unavailable",
+		"RAD-backed assets must fall back to FullData when the embedded RAD header is unreadable",
 	);
 	assert.deepEqual(
 		Array.from(createdAsset.disposeTarget.packedSplats.packedArray),
@@ -506,7 +506,7 @@ function createAssetControllerForPublicApiTest({
 		childCounts: new Uint16Array([2, 0, 0]),
 	});
 	let fullDataLoads = 0;
-	let runtimeUnregisters = 0;
+	let pagedDisposals = 0;
 	const source = createProjectFilePackedSplatSource({
 		fileName: "rad-only-unlod.rawsplat",
 		packedArray: new Uint32Array(),
@@ -522,7 +522,11 @@ function createAssetControllerForPublicApiTest({
 		skipClone: true,
 	});
 	const mesh = {
-		paged: { dispose() {} },
+		paged: {
+			dispose() {
+				pagedDisposals += 1;
+			},
+		},
 		enableLod: true,
 		context: {
 			splats: null,
@@ -555,18 +559,14 @@ function createAssetControllerForPublicApiTest({
 		contentObject: new THREE.Group(),
 		disposeTarget: mesh,
 		source,
-		radBundleRuntime: {
-			async unregister() {
-				runtimeUnregisters += 1;
-			},
-		},
+		radBundleRuntime: {},
 	};
 	harness.sceneState.assets.push(asset);
 
 	await harness.controller.ensureFullDataForSplatAssets([asset.id]);
 
 	assert.equal(fullDataLoads, 1);
-	assert.equal(runtimeUnregisters, 1);
+	assert.equal(pagedDisposals, 1);
 	assert.equal(mesh.paged, undefined);
 	assert.ok(mesh.packedSplats, "RAD-only ensure must attach PackedSplats");
 	assert.equal(mesh.splats, mesh.packedSplats);

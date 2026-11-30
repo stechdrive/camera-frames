@@ -1336,14 +1336,6 @@ function compactRadPackageSummary(summary) {
 	};
 }
 
-function isExpectedRadStreamingBypassIssue(issue) {
-	const text = String(issue?.text ?? "");
-	return (
-		text.includes("__cf_rad_bundle__") ||
-		text.includes("RAD bundle service worker returned non-RAD root data")
-	);
-}
-
 function normalizeScenario(entry, index) {
 	const kind = String(entry?.kind ?? "").trim();
 	if (!SUPPORTED_KINDS.has(kind)) {
@@ -2093,12 +2085,22 @@ async function runQualityRadReuseSaveScenario({
 	}
 	const forceRadStreamingFallback =
 		browserScenario.forceRadStreamingFallback !== false;
-	if (forceRadStreamingFallback) {
-		await cdp.send("Network.enable");
-		await cdp.send("Network.setBypassServiceWorker", { bypass: true });
-	}
-
 	await openApp();
+	if (forceRadStreamingFallback) {
+		await evaluate(
+			cdp,
+			`(async () => {
+			const { PagedSplats } = await import("/src/engine/spark-integration/spark-symbols.js");
+			const getRadMeta = PagedSplats.prototype.getRadMeta;
+			PagedSplats.prototype.getRadMeta = function () {
+				this.fetchSource.fetchRange = async () => { throw new Error("Simulated RAD range read failure"); };
+				return getRadMeta.call(this);
+			};
+			globalThis.__cfRestoreRadReader = () => { PagedSplats.prototype.getRadMeta = getRadMeta; };
+		})()`,
+			{ awaitPromise: true },
+		);
+	}
 	await evaluate(cdp, verificationSource, { awaitPromise: false });
 	const previousCommandTimeoutMs = cdp.commandTimeoutMs;
 	const scenarioCommandTimeoutMs = Number(
@@ -2121,12 +2123,11 @@ async function runQualityRadReuseSaveScenario({
 		);
 	} finally {
 		cdp.commandTimeoutMs = previousCommandTimeoutMs;
-	}
-
-	if (forceRadStreamingFallback) {
-		await cdp
-			.send("Network.setBypassServiceWorker", { bypass: false })
-			.catch(() => {});
+		if (forceRadStreamingFallback) {
+			await evaluate(cdp, "globalThis.__cfRestoreRadReader()", {
+				awaitPromise: false,
+			});
+		}
 	}
 
 	const reuseSourceSummary =
@@ -2151,7 +2152,9 @@ async function runQualityRadReuseSaveScenario({
 		...expectation.checks,
 	];
 	const scenarioIssues = forceRadStreamingFallback
-		? issues.filter((issue) => !isExpectedRadStreamingBypassIssue(issue))
+		? issues.filter(
+				(issue) => !issue.text?.includes("Simulated RAD range read failure"),
+			)
 		: issues;
 	await maybeCaptureScenarioScreenshot(scenario, "quality-rad-reuse-save");
 	return finishScenarioResult(

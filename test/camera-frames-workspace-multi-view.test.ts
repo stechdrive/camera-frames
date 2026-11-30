@@ -220,6 +220,8 @@ function vector4Values(vector) {
 
 		dispose() {
 			this.disposeCalls += 1;
+			this.geometry.dispose();
+			for (const material of new Set(this.material)) material.dispose();
 			for (const instance of this.lodInstances.values()) {
 				instance.texture?.dispose?.();
 			}
@@ -285,8 +287,7 @@ function vector4Values(vector) {
 		texture: borrowedTexture,
 	};
 	primarySpark.lodInstances.set(primaryMesh, primaryLodInstance);
-	cameraSpark.lodInstances.set({ id: "stale-mesh" }, { texture: {} });
-	assert.equal(manager.syncPrimaryLodInstances("camera"), cameraSpark);
+	assert.equal(cameraSpark.lodInstances, primarySpark.lodInstances);
 	assert.deepEqual(
 		[...cameraSpark.lodInstances],
 		[[primaryMesh, primaryLodInstance]],
@@ -320,7 +321,7 @@ function vector4Values(vector) {
 				enableLodFetching: false,
 				hasLodWorker: false,
 				hasPager: false,
-				lodInstanceCount: 0,
+				lodInstanceCount: 1,
 			},
 		],
 		driverCount: 1,
@@ -331,6 +332,7 @@ function vector4Values(vector) {
 	assert.equal(manager.disposeView("camera"), false);
 	assert.equal(cameraSpark.disposeCalls, 1);
 	assert.equal(borrowedTexture.disposeCalls, 0);
+	assert.equal(primarySpark.lodInstances.get(primaryMesh), primaryLodInstance);
 	assert.equal(cameraSpark.geometry.disposeCalls, 1);
 	assert.deepEqual(
 		cameraSpark.material.map((material) => material.disposeCalls),

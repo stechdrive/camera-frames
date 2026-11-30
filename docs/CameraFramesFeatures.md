@@ -1,6 +1,6 @@
 # CAMERA_FRAMES 機能一覧
 
-最終更新: 2026-07-27
+最終更新: 2026-11-30
 
 ## 0. この文書の役割
 
@@ -52,7 +52,7 @@
 - RAD 生成に失敗した asset はデータ消失を避けるため FullData + `lodSplats` 保存へ戻し、保存自体は継続する
 - baked LoD / RAD-only 付き `.ssproj` は load 直後から prebuilt LoD / RAD streaming を使い、必要な時だけ editable FullData を materialize する
 - `raw-packed-splat` は `radBundle` と `fullDataPolicy: "derive-from-rad"` を持てる。RAD-only source は RAD が quantized source of truth で、per-splat edit に入る時に leaf splat だけの editable `PackedSplats` へ展開する
-- RAD bundle 付き `.ssproj` は Service Worker の `Range` 配信経由で Spark `PagedSplats` 表示を優先する。FullData 付き source は失敗時に FullData 読み込みへ戻り、RAD-only source は RAD の full decode へ戻る
+- RAD bundle 付き `.ssproj` は、表示に必要な部分をファイルから直接読み込んで Spark `PagedSplats` で描画する。部分読み込みの初期化に失敗したときは FullData を使い、RAD-only の素材は RAD から展開する
 - `.ssproj` ZIP では RAD / GLB / FBX / image / SOG / SPZ / packed companion binary / raw-packed binary を stored entry として保存し、JSON と raw PLY は deflate を使う
 - メッシュ原本または下絵原本が失われて読み取れない場合でも、該当素材を警告付きで除外し、カメラ / FRAME / シーン設定 / 読み取り可能な素材を救済 `.ssproj` として保存できる。3DGS や package 書込み自体の失敗は通常どおりエラーにする
 
@@ -224,7 +224,7 @@ PSD export の主な構成:
 - save の主軸は `working save + .ssproj`
 - Viewport と Camera View は統合しない
 - 2画面表示でも shot camera と viewport camera は別概念のまま保つ
-- current baseline は Spark 2.1 上の現行実装であり、旧 `camera-frames` branch の stable 契約をそのまま移植したものではない
+- current baseline は Spark 2.4 上の現行実装であり、旧 `camera-frames` branch の stable 契約をそのまま移植したものではない
 - `exportSplatLayers` の既定値や reference image model は旧文書より現 repo 実装を優先する
 - ただし旧 `.ssproj` の読込み互換は migration contract として維持する。詳細は [legacy-ssproj-compatibility.md](./legacy-ssproj-compatibility.md)
 

@@ -3,7 +3,7 @@ import {
 	PROJECT_PACKAGE_EXTENSION,
 	SPLAT_EXTENSIONS,
 } from "../constants.js";
-import { ZipReader } from "../project-archive.js";
+import { ZipReader, buildZipArchiveBytes } from "../project-archive.js";
 
 const PROJECT_PACKAGE_PACKED_SPLAT_SOURCE = "project-package-packed-splat";
 const PROJECT_PACKAGE_FILE_SOURCE = "project-package-file";
@@ -354,6 +354,34 @@ function resolveProjectPackageReferencePath(referencePath, lookup, basePath) {
 	}
 
 	return resolveArchivePath(normalizedReferencePath, lookup);
+}
+
+// Spark's worker accepts a self-contained SOG archive. Include only files
+// named by the manifest, not the duplicate lookup aliases kept for old saves.
+export async function buildLegacyPackedSogArchive(inputBytes, extraFiles) {
+	const manifest = JSON.parse(
+		new TextDecoder().decode(inputBytes),
+		(key, value) =>
+			key === "files" && Array.isArray(value)
+				? value.map((name) =>
+						typeof name === "string" ? name.replace(/\\/g, "/") : name,
+					)
+				: value,
+	);
+	const lookup = buildArchiveLookup(Object.keys(extraFiles));
+	const entries = Object.create(null);
+	entries["meta.json"] = new TextEncoder().encode(JSON.stringify(manifest));
+	for (const name of collectProjectPackageFileReferences(manifest)) {
+		const alias =
+			resolveArchivePath(name, lookup) ??
+			resolveArchivePath(getLeafName(name), lookup);
+		if (!alias) {
+			throw new Error(`Missing SOG companion file: ${name}`);
+		}
+		const bytes = extraFiles[alias];
+		entries[name] = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+	}
+	return buildZipArchiveBytes(entries, { level: 0 });
 }
 
 async function createPackedSplatSource({ reader, lookup, assetPath }) {

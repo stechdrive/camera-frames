@@ -32,12 +32,3 @@ export function reportSplatTransformProgress(
 		percent,
 	});
 }
-
-export function reportExplicitSplatStage(
-	onProgress,
-	progress,
-	text,
-	percent = 0,
-) {
-	reportSplatTransformProgress(onProgress, progress, text, percent);
-}

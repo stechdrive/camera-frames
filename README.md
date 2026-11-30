@@ -23,7 +23,7 @@ The app is not a general-purpose 3DGS viewer. It is focused on paper-first compo
 - Reference-image aware workflow with per-camera adjustments.
 - 3DGS + GLB hybrid scene setup with depth-aware composition for practical background work.
 - Per-camera export settings and layered PSD delivery.
-- Fast Spark 2.0 based 3DGS rendering for interactive layout decisions.
+- Fast Spark 2.4 based 3DGS rendering for interactive layout decisions.
 
 ### What You Can Do
 
@@ -64,7 +64,7 @@ CAMERA_FRAMES は、日本のアニメ制作におけるレイアウトと背景
 - 下絵の読み込み、プリセット管理、カメラごとの調整に対応。
 - 3D Gaussian Splatting で表現したロケ地・空間資料と、GLB 形式の 3DCG オブジェクトを同じシーンで扱い、前後関係を持った構図確認ができる。
 - カメラごとに書き出し設定を持ち、PSD のレイヤー出力にも対応。
-- Spark 2.0 ベースの高速な 3DGS 描画で、実制作の構図検討をインタラクティブに行える。
+- Spark 2.4 ベースの高速な 3DGS 描画で、実制作の構図検討をインタラクティブに行える。
 
 ### 主なリンク
 

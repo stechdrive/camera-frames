@@ -356,14 +356,7 @@ function buildChunkEntryMap(radBundle) {
 	return entries;
 }
 
-async function readChunkBytes(
-	radBundle,
-	rootBytes,
-	rootInfo,
-	chunkMeta,
-	index,
-) {
-	const entries = buildChunkEntryMap(radBundle);
+async function readChunkBytes(entries, rootBytes, rootInfo, chunkMeta, index) {
 	const entry =
 		entries.get(chunkMeta?.filename) ??
 		entries.get(chunkMeta?.name) ??
@@ -393,45 +386,131 @@ function cloneEditableSplatEncoding(splatEncoding) {
 	return nextEncoding;
 }
 
-function copyLeafPackedData(fullData) {
-	const leafIndices = [];
-	for (let index = 0; index < fullData.totalSplats; index += 1) {
-		if (!fullData.childCounts || fullData.childCounts[index] === 0) {
-			leafIndices.push(index);
-		}
+// The app's lossless packed RAD layout can be restored byte for byte. Other
+// Spark encoders can use compressed columns, delta coding or SH codebooks.
+const packedPropertyEncodings = {
+	center: "f16_lebytes",
+	alpha: "r8",
+	rgb: "r8",
+	scales: "ln_0r8",
+	orientation: "oct88r8",
+	sh1: "s8",
+	sh2: "s8",
+	sh3: "s8",
+	child_count: "u16",
+	child_start: "u32",
+};
+
+async function decodeWithSpark(rootBytes, rootInfo, entries) {
+	const { PackedSplats, SplatFileType } = await import(
+		"../../engine/spark-integration/spark-symbols.js"
+	);
+	// Present external chunks as one continuous RAD file so Spark's worker
+	// retains shared SH codebooks and sees the complete LoD hierarchy.
+	let chunkBytesTotal = 0;
+	const chunks = rootInfo.meta.chunks.map(({ filename, ...chunk }) => {
+		const offset = chunkBytesTotal;
+		chunkBytesTotal += chunk.bytes;
+		return { ...chunk, offset };
+	});
+	const json = new TextEncoder().encode(
+		JSON.stringify({ ...rootInfo.meta, chunks }),
+	);
+	const header = new Uint8Array(8 + align8(json.length));
+	header.set(rootBytes.subarray(0, 4));
+	new DataView(header.buffer).setUint32(4, json.length, true);
+	header.set(json, 8);
+	let index = 0;
+	const stream = new ReadableStream({
+		start(controller) {
+			controller.enqueue(header);
+		},
+		async pull(controller) {
+			if (index === chunks.length) {
+				controller.close();
+				return;
+			}
+			const chunk = await readChunkBytes(
+				entries,
+				rootBytes,
+				rootInfo,
+				rootInfo.meta.chunks[index],
+				index,
+			);
+			if (chunk.byteLength !== chunks[index].bytes)
+				throw new Error("RAD chunk size mismatch.");
+			controller.enqueue(new Uint8Array(chunk));
+			index++;
+		},
+	});
+	const packed = new PackedSplats({
+		fileType: SplatFileType.RAD,
+		stream,
+		streamLength: header.length + chunkBytesTotal,
+		splatEncoding: rootInfo.meta.splatEncoding,
+	});
+	try {
+		await packed.initialized;
+		const data = packed.lodSplats ?? packed;
+		if (data.numSplats !== rootInfo.meta.count)
+			throw new Error("Decoded RAD splat count mismatch.");
+		return copyLeafPackedData(
+			{
+				totalSplats: data.numSplats,
+				packedArray: data.packedArray,
+				extra: data.extra,
+				splatEncoding: data.splatEncoding,
+			},
+			data.splatEncoding.lodOpacity,
+		);
+	} finally {
+		packed.dispose();
 	}
-	const numSplats = leafIndices.length;
+}
+
+function copyLeafPackedData(fullData, expandLodAlpha = false) {
+	const { totalSplats, childCounts, extra: sourceExtra } = fullData;
+	const tree = sourceExtra.lodTree;
+	const isLeaf = (i) =>
+		childCounts
+			? childCounts[i] === 0
+			: !tree || (tree[i * 4 + 2] & 0xffff) === 0;
+	let numSplats = 0;
+	for (let i = 0; i < totalSplats; i++) if (isLeaf(i)) numSplats++;
 	const capacity = getSparkPackedSplatCapacity(numSplats);
 	const packedArray = new Uint32Array(capacity * 4);
 	const extra = {};
-	for (let outIndex = 0; outIndex < numSplats; outIndex += 1) {
-		const sourceIndex = leafIndices[outIndex];
-		packedArray.set(
-			fullData.packedArray.subarray(sourceIndex * 4, sourceIndex * 4 + 4),
-			outIndex * 4,
-		);
-	}
-	for (const [key, wordsPerSplat] of [
+	const arrays = [[fullData.packedArray, packedArray, 4]];
+	for (const [key, stride] of [
 		["sh1", 2],
 		["sh2", 4],
 		["sh3", 4],
 	]) {
-		const sourceArray = fullData.extra[key];
-		if (!(sourceArray instanceof Uint32Array) || sourceArray.length === 0) {
+		const source = sourceExtra[key];
+		if (!source?.length) continue;
+		extra[key] = new Uint32Array(capacity * stride);
+		arrays.push([source, extra[key], stride]);
+	}
+	let dest = 0;
+	for (let i = 0; i < totalSplats; ) {
+		if (!isLeaf(i)) {
+			i++;
 			continue;
 		}
-		const nextArray = new Uint32Array(capacity * wordsPerSplat);
-		for (let outIndex = 0; outIndex < numSplats; outIndex += 1) {
-			const sourceIndex = leafIndices[outIndex];
-			nextArray.set(
-				sourceArray.subarray(
-					sourceIndex * wordsPerSplat,
-					sourceIndex * wordsPerSplat + wordsPerSplat,
-				),
-				outIndex * wordsPerSplat,
-			);
+		const start = i++;
+		while (i < totalSplats && isLeaf(i)) i++;
+		for (const [source, output, stride] of arrays) {
+			output.set(source.subarray(start * stride, i * stride), dest * stride);
 		}
-		extra[key] = nextArray;
+		dest += i - start;
+	}
+	if (expandLodAlpha) {
+		// The paged encoding stores alpha over [0, 2]. Editable splats use [0, 1].
+		for (let i = 0; i < numSplats * 4; i += 4) {
+			const rgba = packedArray[i];
+			packedArray[i] =
+				(rgba & 0xffffff) | (Math.min(255, (rgba >>> 24) * 2) << 24);
+		}
 	}
 	return {
 		packedArray,
@@ -450,7 +529,7 @@ export async function materializeRadBundleToPackedSplatData(radBundle) {
 	}
 	const fullData = {
 		totalSplats,
-		packedArray: new Uint32Array(totalSplats * 4),
+		packedArray: null,
 		extra: {},
 		childCounts: null,
 		splatEncoding: rootInfo.meta.splatEncoding ?? null,
@@ -461,15 +540,25 @@ export async function materializeRadBundleToPackedSplatData(radBundle) {
 	if (chunks.length === 0) {
 		throw new Error("RAD bundle contains no chunks.");
 	}
+	const entries = buildChunkEntryMap(radBundle);
 	for (const [index, chunkMeta] of chunks.entries()) {
 		const chunkBytes = await readChunkBytes(
-			radBundle,
+			entries,
 			rootBytes,
 			rootInfo,
 			chunkMeta,
 			index,
 		);
 		const parsedChunk = parseRadChunk(chunkBytes);
+		if (
+			parsedChunk.meta.properties.some(
+				(p) =>
+					p.compression || packedPropertyEncodings[p.property] !== p.encoding,
+			)
+		) {
+			return await decodeWithSpark(rootBytes, rootInfo, entries);
+		}
+		fullData.packedArray ??= new Uint32Array(totalSplats * 4);
 		if (!fullData.splatEncoding && parsedChunk.meta.splatEncoding) {
 			fullData.splatEncoding = parsedChunk.meta.splatEncoding;
 		}

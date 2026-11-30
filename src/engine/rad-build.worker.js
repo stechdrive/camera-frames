@@ -1,3 +1,4 @@
+import { SPARK_VERSION } from "./spark-integration/spark-version.js";
 import initRadEncoder, {
 	encode_packed_rad_bundle,
 } from "./rad-encoder-wasm/pkg/camera_frames_rad_encoder.js";
@@ -198,6 +199,7 @@ async function buildRadBundle(input) {
 		chunkPrefix,
 		input?.bounds ?? null,
 	);
+	result.metadata.sparkVersion = SPARK_VERSION;
 	postProgress("write-chunks", {
 		chunks: result?.chunks?.length ?? 0,
 	});

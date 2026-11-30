@@ -242,36 +242,10 @@ function captureSparkLodOwnershipState(spark) {
 }
 
 function disposeSecondarySparkRenderer(spark) {
-	const errors = [];
-	const disposeResource = (resource) => {
-		if (!resource || typeof resource.dispose !== "function") {
-			return;
-		}
-		try {
-			resource.dispose();
-		} catch (error) {
-			errors.push(error);
-		}
-	};
-
-	// Secondary renderers borrow the primary renderer's LoD instance textures.
-	// Detach those non-owned references before SparkRenderer.dispose() walks its
-	// lodInstances map and disposes every texture it finds.
-	spark?.lodInstances?.clear?.();
-	disposeResource(spark);
-	disposeResource(spark?.geometry);
-	const materials = Array.isArray(spark?.material)
-		? spark.material
-		: [spark?.material];
-	for (const material of new Set(materials)) {
-		disposeResource(material);
-	}
-	if (errors.length > 0) {
-		throw new AggregateError(
-			errors,
-			"Failed to dispose a workspace Spark renderer.",
-		);
-	}
+	// Spark 2.4 owns its geometry and material and disposes every LoD texture
+	// in this map. Only the primary renderer owns the shared LoD textures.
+	spark.lodInstances = new Map();
+	spark.dispose();
 }
 
 /**
@@ -325,6 +299,9 @@ export function createWorkspaceSparkRendererManager({
 			enableLodFetching: false,
 			renderer,
 		});
+		if (primarySpark?.lodInstances) {
+			spark.lodInstances = primarySpark.lodInstances;
+		}
 		instances.set(key, spark);
 		return spark;
 	}
@@ -338,24 +315,6 @@ export function createWorkspaceSparkRendererManager({
 	function get(viewId) {
 		const key = normalizeViewId(viewId);
 		return instances.get(key) ?? null;
-	}
-
-	function syncPrimaryLodInstances(viewId) {
-		assertActive();
-		const spark = get(viewId);
-		const targetInstances = spark?.lodInstances;
-		if (!(targetInstances instanceof Map)) {
-			return spark;
-		}
-
-		targetInstances.clear();
-		const sourceInstances = primarySpark?.lodInstances;
-		if (sourceInstances instanceof Map) {
-			for (const [mesh, instance] of sourceInstances) {
-				targetInstances.set(mesh, instance);
-			}
-		}
-		return spark;
 	}
 
 	function getLodOwnershipState() {
@@ -419,7 +378,6 @@ export function createWorkspaceSparkRendererManager({
 		create,
 		ensure,
 		get,
-		syncPrimaryLodInstances,
 		getLodOwnershipState,
 		disposeView,
 		clear,
