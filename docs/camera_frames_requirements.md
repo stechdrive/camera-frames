@@ -87,6 +87,7 @@ CAMERA_FRAMES の共有 contract を Git 管理するための基点です。
 補足:
 
 - reference image の PSD import は 1 枚の PSD を複数 layer item に展開する
+- SOG は `meta.json` のバージョンを判別して読み込む。v3 の回転・不透明度・24-bit SH パレットを復元してから表示と LoD 生成に使う。描画する球面調和係数は 3 次まで。旧形式と v2 の読み込みも維持する
 - clipboard paste の reference image は貼り付け時点の bitmap 1 枚として扱い、PSD layer 展開とは別経路にする
 - legacy package から import するのは splat / model 系 asset が中心で、`refs/` の画像類は現 baseline の import asset には含めない
 - FBX は Three.js `FBXLoader` が対応できる範囲の best-effort model import として扱う。単体 `.fbx` と埋め込みテクスチャを優先し、外部テクスチャ参照、古い FBX version、特殊 shader / layered texture の完全再現は保証しない

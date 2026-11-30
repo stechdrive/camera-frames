@@ -4,7 +4,7 @@
 //
 // Categories:
 //   Runtime: FpsMovement, PointerControls, SparkRenderer, SplatMesh, flipPixels
-//   Data:    PackedSplats, PagedSplats, SplatFileType, defines, fromHalf
+//   Data:    PackedSplats, PagedSplats, SplatFileType, defines, fromHalf, utils
 //   Shaders: RgbaArray, dyno
 
 export {
@@ -18,6 +18,7 @@ export {
 	PackedSplats,
 	defines,
 	fromHalf,
+	utils,
 	RgbaArray,
 	dyno,
 } from "@sparkjsdev/spark";

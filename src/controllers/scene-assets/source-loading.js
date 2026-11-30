@@ -265,17 +265,23 @@ export function createSceneAssetSourceLoadingController({
 		reportSplatLoadStage(onProgress, "decode-source", {
 			sourceKind: "encoded-splat",
 		});
-		let input;
 		if (fileType === SplatFileType.PCSOGS && extraFiles) {
-			input = {
-				fileBytes: await buildLegacyPackedSogArchive(inputBytes, extraFiles),
-				fileType: SplatFileType.PCSOGSZIP,
-			};
-		} else if (file) {
-			input = { stream: file.stream(), streamLength: file.size, fileType };
-		} else {
-			input = { fileBytes: inputBytes, fileType };
+			inputBytes = await buildLegacyPackedSogArchive(inputBytes, extraFiles);
+			fileType = SplatFileType.PCSOGSZIP;
 		}
+		const extension = getProjectPathExtension(pathOrUrl);
+		let input;
+		if (
+			fileType === SplatFileType.PCSOGSZIP ||
+			extension === "sog" ||
+			extension === "zip"
+		) {
+			const { loadSogV3 } = await import("../../engine/sog-v3.js");
+			input = await loadSogV3(file ?? inputBytes);
+		}
+		input ??= file
+			? { stream: file.stream(), streamLength: file.size, fileType }
+			: { fileBytes: inputBytes, fileType };
 		reportSplatLoadStage(onProgress, "init-packed-splats", {
 			sourceKind: "encoded-splat",
 		});
@@ -284,11 +290,7 @@ export function createSceneAssetSourceLoadingController({
 			return await packedSplats.initialized;
 		} catch (error) {
 			packedSplats.dispose();
-			if (
-				fileType !== SplatFileType.PLY &&
-				getProjectPathExtension(pathOrUrl) !== "ply"
-			)
-				throw error;
+			if (fileType !== SplatFileType.PLY && extension !== "ply") throw error;
 			const { normalizeBinaryPly } = await import(
 				"../../engine/ply-byte-order.js"
 			);

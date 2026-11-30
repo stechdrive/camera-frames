@@ -33,6 +33,7 @@
 対応形式:
 
 - scene asset: `.ply`, `.spz`, `.splat`, `.ksplat`, `.zip`, `.sog`, `.rad`, `.glb`, `.gltf`, `.fbx`
+- SuperSplat の SOG v3 は直接開ける。回転と不透明度を v3 の形式で読み込み、表示と LoD 最適化に反映する
 - project: `.ssproj`
 - reference image: `.png`, `.jpg`, `.jpeg`, `.webp`, `.psd`
 
